@@ -12,7 +12,11 @@
   ],
   "homepage": "https://github.com/openai-translator/bob-plugin-openai-polisher",
   "scripts": {
+    "test": "pnpm run build && node --test",
     "build": "rollup --config rollup.config.ts --configPlugin typescript"
+  },
+  "dependencies": {
+    "eventsource-parser": "4.1.2"
   },
   "devDependencies": {
     "@bob-translate/types": "1.0.2",

@@ -1,12 +1,12 @@
 import type {
   HttpResponse,
   PluginValidate,
-  ServiceError,
   TextTranslate,
   TextTranslateQuery
 } from "@bob-translate/types";
 import { DEFAULT_PROMPT, languageMapping } from "./const";
 import { langMap, supportLanguageList } from "./lang";
+import { streamText } from "./stream";
 import type {
   ChatCompletion,
   ModelList,
@@ -128,15 +128,6 @@ function supportLanguages() {
   return supportLanguageList.map(([standardLang]) => standardLang);
 }
 
-const isServiceError = (error: unknown): error is ServiceError => {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof (error as ServiceError).message === 'string'
-  );
-}
-
 const generateSystemPrompt = (
   basePrompt: string | null,
   polishingMode: PolishingMode,
@@ -198,45 +189,6 @@ const buildRequestBody = (
   };
 }
 
-const handleStreamResponse = (
-  query: TextTranslateQuery,
-  targetText: string,
-  textFromResponse: string
-) => {
-  if (textFromResponse !== '[DONE]') {
-    try {
-      const dataObj = JSON.parse(textFromResponse);
-      // https://github.com/openai/openai-node/blob/master/src/resources/chat/completions#L190
-      const { choices } = dataObj;
-      const delta = choices[0]?.delta?.content;
-      if (delta) {
-        targetText += delta;
-        query.onStream({
-          result: {
-            from: query.detectFrom,
-            to: query.detectTo,
-            toParagraphs: [targetText],
-          },
-        });
-      }
-    } catch (error) {
-      if (isServiceError(error)) {
-        handleGeneralError(query, {
-          type: error.type || 'param',
-          message: error.message || 'Failed to parse JSON',
-          addition: error.addition,
-        });
-      } else {
-        handleGeneralError(query, {
-          type: 'param',
-          message: 'An unknown error occurred',
-        });
-      }
-    }
-  }
-  return targetText;
-}
-
 const handleGeneralResponse = (query: TextTranslateQuery, result: HttpResponse) => {
   const { choices } = result.data as ChatCompletion;
 
@@ -270,7 +222,7 @@ const handleGeneralResponse = (query: TextTranslateQuery, result: HttpResponse) 
 
 const translate: TextTranslate = (query) => {
   if (!langMap.get(query.detectTo)) {
-    handleGeneralError(query, {
+    return handleGeneralError(query, {
       type: "unsupportedLanguage",
       message: "不支持该语种",
       addition: "不支持该语种",
@@ -289,7 +241,7 @@ const translate: TextTranslate = (query) => {
 
   const isCustomModelRequired = model === "custom";
   if (isCustomModelRequired && !customModel) {
-    handleGeneralError(query, {
+    return handleGeneralError(query, {
       type: "param",
       message: "配置错误 - 请确保您在插件配置中填入了正确的自定义模型名称",
       addition: "请在插件配置中填写自定义模型名称",
@@ -297,7 +249,7 @@ const translate: TextTranslate = (query) => {
   }
 
   if (!apiKeys) {
-    handleGeneralError(query, {
+    return handleGeneralError(query, {
       type: "secretKey",
       message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
       addition: "请在插件配置中填写 API Keys",
@@ -317,7 +269,7 @@ const translate: TextTranslate = (query) => {
     if (deploymentName) {
       apiUrlPath = `/openai/deployments/${deploymentName}/chat/completions${apiVersionQuery}`;
     } else {
-      handleGeneralError(query, {
+      return handleGeneralError(query, {
         type: "secretKey",
         message: "配置错误 - 未填写 Deployment Name",
         addition: "请在插件配置中填写 Deployment Name",
@@ -329,72 +281,29 @@ const translate: TextTranslate = (query) => {
   const header = buildHeader(isAzureServiceProvider, apiKey);
   const body = buildRequestBody(modelValue, query);
 
-  let targetText = ""; // 初始化拼接结果变量
-  let buffer = ""; // 新增 buffer 变量
-  (async () => {
-    if (Number(stream)) {
-      await $http.streamRequest({
-        method: "POST",
-        url: baseUrl + apiUrlPath,
-        header,
-        body: {
-          ...body,
-          stream: true,
-        },
-        cancelSignal: query.cancelSignal,
-        streamHandler: (streamData) => {
-          if (streamData.text?.includes("Invalid token")) {
-            handleGeneralError(query, {
-              type: "secretKey",
-              message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
-              addition: "请在插件配置中填写正确的 API Keys",
-              troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html"
-            });
-          } else if (streamData.text !== undefined) {
-            // 将新的数据添加到缓冲变量中
-            buffer += streamData.text;
-            // 检查缓冲变量是否包含一个完整的消息
-            while (true) {
-              const match = buffer.match(/data: (.*?})\n/);
-              if (match) {
-                // 如果是一个完整的消息，处理它并从缓冲变量中移除
-                const textFromResponse = match[1].trim();
-                targetText = handleStreamResponse(query, targetText, textFromResponse);
-                buffer = buffer.slice(match[0].length);
-              } else {
-                // 如果没有完整的消息，等待更多的数据
-                break;
-              }
-            }
-          }
-        },
-        handler: (result) => {
-          if (result.response.statusCode >= 400) {
-            handleGeneralError(query, result);
-          } else {
-            query.onCompletion({
-              result: {
-                from: query.detectFrom,
-                to: query.detectTo,
-                toParagraphs: [targetText],
-              },
-            });
-          }
-        }
-      });
-    } else {
-      const result = await $http.request({
-        method: "POST",
-        url: baseUrl + apiUrlPath,
-        header,
-        body,
-      });
+  if (Number(stream)) {
+    streamText(query, {
+      method: "POST",
+      url: baseUrl + apiUrlPath,
+      header,
+      body: { ...body, stream: true },
+      cancelSignal: query.cancelSignal,
+    });
+    return;
+  }
 
-      if (result.error) {
-        handleGeneralError(query, result);
-      } else {
-        handleGeneralResponse(query, result);
-      }
+  (async () => {
+    const result = await $http.request({
+      method: "POST",
+      url: baseUrl + apiUrlPath,
+      header,
+      body,
+    });
+
+    if (result.error) {
+      handleGeneralError(query, result);
+    } else {
+      handleGeneralResponse(query, result);
     }
   })().catch((error) => {
     handleGeneralError(query, error);
