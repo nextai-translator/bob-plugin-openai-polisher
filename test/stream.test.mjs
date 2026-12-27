@@ -268,7 +268,22 @@ test("a promise response and a late HTTP callback finish the same request once",
   assert.equal(completions.length, 1);
 });
 
-test("recognizes authentication errors without completing again on HTTP 401", () => {
+test("classifies HTTP 401 as an authentication error regardless of the body", () => {
+  for (const chunks of [
+    [],
+    ["Unauthorized"],
+    ["Invalid token."],
+    [' {"error":{"message":"bad ', 'key","type":"authentication_error"}}'],
+  ]) {
+    const { request, send, completions } = start();
+    chunks.forEach(send);
+    request.handler({ response: { statusCode: 401 } });
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0].error.type, "secretKey");
+  }
+});
+
+test("recognizes invalid token bodies even without HTTP 401", () => {
   for (const chunks of [
     ["Invalid ", "token"],
     ["\n  \r", "\nInvalid token"],
@@ -283,11 +298,13 @@ test("recognizes authentication errors without completing again on HTTP 401", ()
     ['data: {"error":{"message":"Invalid token"}}\n\n'],
     ['data: {"error":\n', 'data: {"message":"Invalid token"}}'],
   ]) {
-    const { request, send, completions } = start();
-    chunks.forEach(send);
-    request.handler({ response: { statusCode: 401 } });
-    assert.equal(completions.length, 1);
-    assert.equal(completions[0].error.type, "secretKey");
+    for (const response of [ok, { response: { statusCode: 401 } }]) {
+      const { request, send, completions } = start();
+      chunks.forEach(send);
+      request.handler(response);
+      assert.equal(completions.length, 1);
+      assert.equal(completions[0].error.type, "secretKey");
+    }
   }
 });
 

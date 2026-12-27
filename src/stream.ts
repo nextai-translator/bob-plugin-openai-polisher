@@ -131,6 +131,7 @@ export async function streamTranslation(
     };
     if (!streamError && lineBytes.length > 1) streamError = readLine(interruption);
     if (!streamError) streamError = readEvent(interruption) ?? interruption;
+    if (response.response?.statusCode === 401) return fail(invalidToken);
     if (plainBody?.length) {
       const body = plainBody.join("\n").trim();
       const parsed = parseJSON(body) ?? body;
