@@ -1,58 +1,29 @@
-<h4 align="right">
-  <strong>简体中文</strong> | <a href="https://github.com/openai-translator/bob-plugin-openai-polisher/blob/main/docs/README_EN.md">English</a>
-</h4>
+<p align="right">
+  <strong>简体中文</strong> · <a href="./docs/README_EN.md">English</a>
+</p>
 
-<div>
-  <h1 align="center">OpenAI Polisher Bob Plugin</h1>
-  <p align="center">
-    <a href="https://github.com/openai-translator/bob-plugin-openai-polisher/releases" target="_blank">
-        <img src="https://github.com/openai-translator/bob-plugin-openai-polisher/actions/workflows/release.yaml/badge.svg" alt="release">
-    </a>
-    <a href="https://github.com/openai-translator/bob-plugin-openai-polisher/releases">
-        <img alt="GitHub Repo stars" src="https://img.shields.io/github/stars/openai-translator/bob-plugin-openai-polisher?style=flat">
-    </a>
-    <a href="https://github.com/openai-translator/bob-plugin-openai-polisher/releases">
-        <img alt="GitHub Repo stars" src="https://img.shields.io/badge/OpenAI-Bob-brightgreen?style=flat">
-    </a>
-    <a href="https://github.com/openai-translator/bob-plugin-openai-polisher/releases">
-        <img alt="GitHub Repo stars" src="https://img.shields.io/badge/Langurage-JavaScript-brightgreen?style=flat&color=blue">
-    </a>
-  </p>
-</div>
+# OpenAI Polisher for Bob
 
+在 [Bob](https://bobtranslate.com/) 里润色原文、纠正语法。默认只显示修改后的文字，选择「详尽」模式还可以让模型解释修改原因。
 
-> **Note**
->
-> 重要更新：非 macOS 用户可以使用我开发的基于 ChatGPT API 的划词翻译浏览器插件（支持语法润色） [openai-translator](https://github.com/yetone/openai-translator) 以解燃眉之急。
+## 安装与使用
 
-## 演示
+1. 在 macOS 上安装 [Bob](https://bobtranslate.com/guide/) 1.8.0 或更高版本。
+2. 下载并打开最新版本的 [`openai-polisher-<版本号>.bobplugin`](https://github.com/nextai-translator/bob-plugin-openai-polisher/releases/latest)。
+3. 打开 Bob 的服务配置，找到 OpenAI Polisher，填写 OpenAI API Key，选择可用的模型并保存。
+4. 在 Bob 里选用 OpenAI Polisher，输入要润色的文字。
 
-![demo](https://user-images.githubusercontent.com/1206493/222710761-bbd5ce10-2b12-42c0-abfa-5a3152157cb2.gif)
+## 配置
 
-## 简介
-
-ChatGPT 向我们展示了 GPT 模型的伟大之处，所以我使用 ChatGPT 的 API 实现了这个用来给语言润色和语法纠错的 Bob 插件，效果拔群！完美替代 Grammarly!
-
-## 使用方法
-
-1. 安装 [Bob](https://bobtranslate.com/guide/#%E5%AE%89%E8%A3%85)，一款 macOS 平台的翻译和 OCR 软件；[openai-translator.bobplugin](https://github.com/yetone/bob-plugin-openai-translator/releases/latest) >= **1.0.0** 以后默认开启流式输出，需要 Bob 版本 >= **1.8.0**
-
-2. 下载此插件: [openai-polisher.bobplugin](https://github.com/openai-translator/bob-plugin-openai-polisher/releases)
-
-3. 安装此插件:
-  ![安装步骤](https://user-images.githubusercontent.com/1206493/222712959-4a4b27e2-b129-408a-a8af-24a3a89df2dd.gif)
-
-4. 去 [OpenAI](https://platform.openai.com/account/api-keys) 获取你的 API KEY
-
-5. 把 API KEY 填入 Bob 偏好设置 > 服务 > 此插件配置界面的 API KEY 的输入框中
-  ![设置步骤](https://user-images.githubusercontent.com/1206493/222712982-5c5598b0-8560-422f-837f-3ffd08a39f81.gif)
-
-6. 安装 [PopClip](https://bobtranslate.com/guide/integration/popclip.html) 实现划词后鼠标附近出现悬浮图标
-  ![PopClip](https://user-images.githubusercontent.com/1206493/219933584-d0c2b6cf-8fa0-40a6-858f-8f4bf05f38ef.gif)
+- 模型列表里没有你要用的模型时，选择 `Custom`，在「自定义模型」中填写模型 ID。
+- 使用兼容 OpenAI Chat Completions 的服务时，在 API URL 中填写基础地址。插件会自动添加请求路径，通常是 `/v1/chat/completions`。
+- 使用 Azure OpenAI 时，填写资源地址、部署名（Dep. Name）和 API Version。
+- 用「系统指令」指定写作风格，例如要求模型保留论文中的专业术语。
+- 流式输出默认开启。如果服务不支持流式输出，可以关闭它，等待完整回复。
 
 ## 感谢
 
-我这只是个小小的 Bob 插件，强大的是 Bob 本身，向它的开发者 [ripperhe](https://github.com/ripperhe) 致敬！
+感谢 [ripperhe](https://github.com/ripperhe) 开发了 Bob。
 
 <div style="opacity: 0.01; font-size: 1px; position: absolute; left: -9999px;">
 
