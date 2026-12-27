@@ -6,7 +6,7 @@ import type {
 } from "@bob-translate/types";
 import { DEFAULT_PROMPT, languageMapping } from "./const";
 import { langMap, supportLanguageList } from "./lang";
-import { streamTranslation } from "./stream";
+import { streamText } from "./stream";
 import type {
   ChatCompletion,
   ModelList,
@@ -282,7 +282,7 @@ const translate: TextTranslate = (query) => {
   const body = buildRequestBody(modelValue, query);
 
   if (Number(stream)) {
-    streamTranslation(query, {
+    streamText(query, {
       method: "POST",
       url: baseUrl + apiUrlPath,
       header,

@@ -7,6 +7,10 @@ settings:
 importers:
 
   .:
+    dependencies:
+      eventsource-parser:
+        specifier: 4.1.2
+        version: 4.1.2
     devDependencies:
       '@bob-translate/types':
         specifier: 1.0.2
@@ -231,6 +235,10 @@ packages:
 
   estree-walker@2.0.2:
     resolution: {integrity: sha512-Rfkk/Mp/DL7JVje3u18FxFujQlTNR2q6QfMSMB7AvCBx91NGj/ba3kCfza0f6dVDbw7YlRf/nDrn7pQrCCyQ/w==}
+
+  eventsource-parser@4.1.2:
+    resolution: {integrity: sha512-N9b0EvATDJfZj+Szg3m8WwqseQhei/mtTd6V0rCciGbI/yG24o3yBk0YVyfOZZsLVMZHWs++Zk3Aqd2y2EztnQ==}
+    engines: {node: '>=22.12'}
 
   fast-glob@3.3.2:
     resolution: {integrity: sha512-oX2ruAFQwf/Orj8m737Y5adxDQO0LAB7/S5MnxCdTNDd4p6BsyIVsv9JQsATbTSq8KHRpLwIHbVlUNatxd+1Ow==}
@@ -573,6 +581,8 @@ snapshots:
       path-type: 4.0.0
 
   estree-walker@2.0.2: {}
+
+  eventsource-parser@4.1.2: {}
 
   fast-glob@3.3.2:
     dependencies:

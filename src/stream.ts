@@ -1,176 +1,162 @@
+// Adapted from Translator's transport.ts. Attribution is in the bundle banner.
 import type { Http, HttpResponse, ServiceError, TextTranslateQuery } from "@bob-translate/types";
+import { createParser } from "eventsource-parser";
+import { chatCompletions, invalidToken, isRecord } from "./chat";
 import { handleGeneralError } from "./utils";
 
-const invalidToken: ServiceError = {
-  type: "secretKey",
-  message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
-  addition: "请在插件配置中填写正确的 API Keys",
-  troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html",
+const MAX_BODY_LENGTH = 1024 * 1024;
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
 };
 
-function parseJSON(data: string) {
-  try {
-    return JSON.parse(data);
-  } catch {
-    return undefined;
+// A UTF-8 character can leave up to three bytes for the next packet.
+// Prefix a space so Foundation leaves BOM handling to the SSE parser.
+const decode = (bytes: number[]): [text: string, rest: number[]] => {
+  for (let end = bytes.length; end > 0 && end > bytes.length - 4; end -= 1) {
+    const text = $data.fromByteArray([0x20].concat(bytes.slice(0, end))).toUTF8();
+    if (typeof text === "string") return [text.slice(1), bytes.slice(end)];
   }
-}
+  return ["", bytes];
+};
 
-function isInvalidToken(message: unknown) {
-  return typeof message === "string" && /^Invalid token(?: \([^()\r\n]+\))?$/.test(message);
-}
-
-function isObject(value: unknown): boolean {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-export async function streamTranslation(
+export async function streamText(
   query: TextTranslateQuery,
   request: Parameters<Http["streamRequest"]>[0]
 ) {
-  // Prefix each line so Foundation can't strip a BOM in the middle of the stream.
-  const lineBytes = [0x20];
-  let firstLine = true;
-  let plainBody: string[] | undefined = [];
-  let skipLF = false;
-  const dataLines: string[] = [];
-  let eventName = "";
+  const { findError, isStreamEnd, readStreamText } = chatCompletions;
+  let body: string | undefined = "";
   let text = "";
-  let stopped = false;
+  let ended = false;
   let done = false;
-  let completed = false;
+  let closed = false;
+  let undecoded: number[] = [];
   let streamError: ServiceError | undefined;
+  let interruption: ServiceError | undefined;
 
   const result = () => ({
     result: { from: query.detectFrom, to: query.detectTo, toParagraphs: [text] },
   });
 
-  function fail(error: ServiceError | HttpResponse) {
-    if (completed) return;
-    completed = true;
-    handleGeneralError(query, error);
-  }
+  const failParsing = (addition: string) => {
+    streamError = interruption ?? {
+      type: "api",
+      message: "API 返回的数据无法读取，润色结果可能不完整，请重试",
+      addition,
+    };
+  };
 
-  function readLine(interruption?: ServiceError): ServiceError | undefined {
-    let line = lineBytes.length === 1 ? "" : $data.fromByteArray(lineBytes).toUTF8()?.slice(1);
-    lineBytes.length = 1;
-    if (line == null) return interruption ?? { type: "api", message: "Invalid UTF-8 in the API stream" };
-    if (firstLine) {
-      firstLine = false;
-      line = line.replace(/^\uFEFF/, "");
-    }
-    if (!line) return readEvent();
-    const colon = line.indexOf(":");
-    const field = colon < 0 ? line : line.slice(0, colon);
-    if (field === "data" || field === "event") {
-      plainBody = undefined;
-      const value = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
-      if (field === "data") dataLines.push(value);
-      else eventName = value;
-      return;
-    }
-    if (plainBody?.length === 0) {
-      const start = line.trim();
-      if (!start) return;
-      if (start[0] !== "{" && start[0] !== '"' && !isInvalidToken(start)) plainBody = undefined;
-    }
-    plainBody?.push(line);
-  }
-
-  function readEvent(interruption?: ServiceError): ServiceError | undefined {
-    const namedError = eventName === "error";
-    eventName = "";
-    if (!dataLines.length) return;
-    const data = dataLines.join("\n");
-    dataLines.length = 0;
-    if (data === "[DONE]") {
+  const handleEvent = (data: string, namedError: boolean) => {
+    if (streamError || done) return;
+    body = undefined;
+    if (data.length > MAX_BODY_LENGTH) return failParsing("Stream event too large");
+    if (data === "[DONE]" && !namedError) {
       done = true;
+      ended = isStreamEnd(data);
       return;
     }
-    if (isInvalidToken(data)) return invalidToken;
-
-    const event = parseJSON(data);
-    if (event === undefined) return interruption ?? { type: "api", message: "Invalid JSON in the API stream" };
-
-    if (namedError || event?.error || !Array.isArray(event?.choices)) {
-      const message = event?.error?.message ?? (namedError ? event?.message : undefined);
-      if (typeof message !== "string") {
-        return { type: "api", message: "Invalid API stream event" };
+    try {
+      const event = parseJson(data);
+      const error = findError(event, namedError);
+      if (!isRecord(event) || namedError || event.error != null || !event.choices) {
+        if (error) streamError = error;
+        else failParsing("Invalid API stream event");
+        return;
       }
-      return isInvalidToken(message) ? invalidToken : { type: "api", message };
+      const delta = readStreamText(event);
+      if (delta) {
+        if (text.length + delta.length > MAX_BODY_LENGTH) return failParsing("Stream text too large");
+        text += delta;
+        query.onStream(result());
+      }
+      // A provider can send more text or an error after a choice finishes.
+      streamError = error;
+      ended = isStreamEnd(event) || ended;
+    } catch (error) {
+      failParsing(error instanceof Error ? error.message : "Unable to parse SSE event");
     }
-    if (!event.choices.length) return;
-    const choice = event.choices[0];
-    if (!isObject(choice) || (choice.delta != null && !isObject(choice.delta))) {
-      return { type: "api", message: "Invalid API stream choice" };
-    }
-    const content = choice.delta?.content;
-    if (content != null && typeof content !== "string") {
-      return { type: "api", message: "Invalid API stream content" };
-    }
-    if (content && !stopped) {
-      text += content;
-      query.onStream(result());
-    }
+  };
 
-    const reason = choice.finish_reason;
-    if (reason === "stop") {
-      stopped = true;
-    } else if (reason != null) {
-      if (typeof reason !== "string" || !reason) return { type: "api", message: "Invalid API stream finish reason" };
-      return { type: "api", message: `Incomplete API response: ${reason}` };
+  const parser = createParser({
+    maxBufferSize: MAX_BODY_LENGTH,
+    onError: (error) => {
+      if (!done && !streamError && error.type === "max-buffer-size-exceeded") failParsing(error.message);
+    },
+    onEvent: (event) => handleEvent(event.data, event.event === "error"),
+  });
+
+  const feed = (chunk: string) => {
+    if (body !== undefined) {
+      body = body.length + chunk.length <= MAX_BODY_LENGTH ? body + chunk : undefined;
     }
-  }
+    parser.feed(chunk);
+  };
 
   function finish(response: HttpResponse) {
-    if (completed) return;
+    if (closed) return;
+    closed = true;
     const error = response.error;
-    const interruption: ServiceError | undefined = error && {
+    interruption = error && {
       type: "network",
       message: "message" in error ? error.message : error.localizedDescription,
     };
-    if (!streamError && lineBytes.length > 1) streamError = readLine(interruption);
-    if (!streamError) streamError = readEvent(interruption) ?? interruption;
-    if (response.response?.statusCode === 401) return fail(invalidToken);
-    if (plainBody?.length) {
-      const body = plainBody.join("\n").trim();
-      const parsed = parseJSON(body) ?? body;
-      const message = parsed.error?.message ?? parsed.message ?? parsed.error ?? parsed;
-      if (isInvalidToken(message)) return fail(invalidToken);
+    if (!streamError && !done) {
+      if (undecoded.length) failParsing("The stream is not valid UTF-8");
+      else parser.feed("\n\n"); // Some services omit the last event separator.
     }
-    if (streamError?.type === "secretKey") return fail(streamError);
-    if (response.response?.statusCode >= 400) return fail(response);
+
+    // Bob delivers plain JSON errors through streamHandler, even on HTTP 200.
+    const bodyError = body && findError(parseJson(body.trim()));
+    const statusCode = response.response?.statusCode;
+    const fail = (reason: ServiceError | HttpResponse) => handleGeneralError(query, reason);
+    if (statusCode === 401 || streamError === invalidToken || bodyError === invalidToken) return fail(invalidToken);
+    if (statusCode >= 400) return fail(response);
     if (streamError) return fail(streamError);
-    if (!done && !stopped) {
+    if (interruption) return fail(interruption);
+    if (bodyError) return fail(bodyError);
+    if (!ended) {
       return fail({ type: "api", message: "The API stream ended early. Retry or disable streaming." });
     }
     if (!text.trim()) return fail({ type: "api", message: "接口未返回结果" });
-
-    completed = true;
     query.onCompletion(result());
   }
 
   try {
     const response = await $http.streamRequest({
       ...request,
-      streamHandler({ rawData }) {
-        if (completed || streamError || done) return;
-        for (const byte of rawData.toByteArray()) {
-          const skip = skipLF && byte === 0x0a;
-          skipLF = byte === 0x0d;
-          if (skip) continue;
-          if (byte === 0x0d || byte === 0x0a) {
-            streamError = readLine();
-            if (streamError || done) return;
-          } else {
-            lineBytes.push(byte);
+      streamHandler: ({ text: chunk, rawData }) => {
+        if (closed || streamError || done) return;
+        const bytes = rawData.toByteArray();
+        if (chunk && !undecoded.length && bytes[0] !== 0xef) return feed(chunk);
+
+        // Decode through each line break so a corrupt byte cannot hide an
+        // earlier event in the same packet. The parser owns all SSE framing.
+        let start = 0;
+        for (let i = 0; i < bytes.length; i++) {
+          if (bytes[i] !== 10 && bytes[i] !== 13 && i + 1 < bytes.length) continue;
+          [chunk, undecoded] = decode(undecoded.concat(bytes.slice(start, i + 1)));
+          start = i + 1;
+          if (undecoded.length > 3) {
+            undecoded = [];
+            return failParsing("The stream is not valid UTF-8");
           }
+          if (chunk) feed(chunk);
+          if (streamError || done) return;
         }
       },
       handler: finish,
     });
     if (response?.response || response?.error) finish(response);
   } catch (error) {
-    fail(streamError ?? { type: "network", message: error instanceof Error ? error.message : "API request failed" });
+    if (closed) return;
+    closed = true;
+    handleGeneralError(query, streamError ?? {
+      type: "network",
+      message: error instanceof Error ? error.message : "API request failed",
+    });
   }
 }

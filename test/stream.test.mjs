@@ -123,6 +123,108 @@ test("preserves a multiline provider error after a stop reason", () => {
   assert.equal(completions[0].error.message, "blocked");
 });
 
+test("an empty finish reason is an intermediate value, never an end marker", () => {
+  for (const tail of ["", done, delta("", "stop")]) {
+    const { send, request, updates, completions } = start();
+    send(delta("First", "") + delta(" second", null));
+    assert.deepEqual(updates, ["First", "First second"]);
+    assert.equal(completions.length, 0);
+    send(tail);
+    request.handler(ok);
+    assert.equal(completions.length, 1);
+    if (tail) assert.equal(completions[0].result.toParagraphs[0], "First second");
+    else assert.match(completions[0].error.message, /ended early/);
+  }
+});
+
+test("accepts compatible service finish reasons without [DONE]", () => {
+  for (const reason of ["eos", "STOP", "normal", "vendor_end"]) {
+    const { send, request, completions } = start();
+    send(delta("Complete", reason));
+    request.handler(ok);
+    assert.equal(completions[0].result.toParagraphs[0], "Complete", reason);
+  }
+});
+
+test("appends late and repeated content until the exact [DONE] event", () => {
+  const { send, request, updates, completions } = start();
+  send(delta("哈", "stop") + delta("哈"));
+  send(delta("！") + done + delta("ignored"));
+  assert.deepEqual(updates, ["哈", "哈哈", "哈哈！"]);
+  assert.equal(completions.length, 0);
+  request.handler(ok);
+  assert.equal(completions[0].result.toParagraphs[0], "哈哈！");
+});
+
+test("keeps partial output but rejects interrupted or malformed finishes even after stop", () => {
+  for (const reason of [
+    "aborted", "content_filter", "error", "insufficient_system_resource", "length",
+    "MAX_TOKENS", "model_context_window_exceeded", "model_length", "network_error",
+    "SAFETY", "sensitive", "function_call", "tool_calls", false, 1, {}, ["stop"], " ", "stop ",
+  ]) {
+    const { send, request, updates, completions } = start();
+    send(delta("A", "stop") + delta("B", reason) + delta("ignored") + done);
+    request.handler(ok);
+    assert.deepEqual(updates, ["A", "AB"]);
+    assert.equal(completions[0].error.type, "api", JSON.stringify(reason));
+    if (typeof reason === "string" && reason.trim() === reason) {
+      assert.ok(completions[0].error.message.includes(reason));
+    }
+  }
+});
+
+test("shows provider messages from plain JSON and SSE without treating error choices as output", () => {
+  const failed = { error: { message: "quota" }, choices: [{ delta: { content: "ignore" }, finish_reason: "error" }] };
+  for (const chunks of [
+    ['\uFEFF{\n  "error":{"message":"qu', 'ota"}\n}'],
+    ['{"error":"quota"}'],
+    ['{"message":"quota"}'],
+    ['{"message":"quota","choices":[]}'],
+    ["data: " + JSON.stringify(failed) + "\n\n" + done],
+    ['data: {"message":"quota"}\n\n'],
+  ]) {
+    const { send, request, updates, completions } = start();
+    chunks.forEach(send);
+    request.handler(ok);
+    assert.deepEqual(updates, []);
+    assert.equal(completions[0].error.message, "quota");
+  }
+});
+
+test("keeps HTTP and network precedence for JSON error bodies", () => {
+  for (const [response, type, message] of [
+    [ok, "secretKey", /denied/],
+    [{ response: { statusCode: 429 } }, "param", /请求过于频繁/],
+    [{ response: { statusCode: 200 }, error: { message: "reset" } }, "network", /reset/],
+  ]) {
+    const { send, request, completions } = start();
+    send('{"error":{"type":"permission_error","message":"denied"}}');
+    request.handler(response);
+    assert.equal(completions[0].error.type, type);
+    assert.match(completions[0].error.message, message);
+  }
+});
+
+test("bounds pending events, complete events and cumulative text without losing earlier output", () => {
+  const large = "x".repeat(1024 * 1024);
+  for (const chunks of [["data: ", large], [delta(large, "stop")]]) {
+    const { send, request, updates, completions } = start();
+    send(delta("First", "stop"));
+    chunks.forEach(send);
+    send(done);
+    request.handler(ok);
+    assert.deepEqual(updates, ["First"]);
+    assert.equal(completions[0].error.type, "api");
+  }
+  const { send, request, updates, completions } = start();
+  const half = large.slice(0, large.length / 2);
+  send(delta(half) + delta(half));
+  send(delta("!", "stop") + done);
+  request.handler(ok);
+  assert.deepEqual(updates.map(text => text.length), [half.length, large.length]);
+  assert.equal(completions[0].error.type, "api");
+});
+
 test("reports named errors before reading choices in either field order", () => {
   for (const tail of [
     'event: error\ndata: {"message":"denied","choices":[]}\n\n' + done,
@@ -198,7 +300,7 @@ test("keeps partial text and reports one error even if more callbacks arrive", (
     ['data: {"choices":[{"delta":"lost","finish_reason":"stop"}]}\n\n', ok, "api"],
     ['data: {"choices":[{"delta":[]}]}\n\n' + done, ok, "api"],
     [delta("", false) + done, ok, "api"],
-    [delta("", "") + done, ok, "api"],
+    [delta(123, "stop") + done, ok, "api"],
     ['data: {"error":{"message":"blocked"}}\n\n' + done, ok, "api"],
     ["data: {broken}\n\n" + done, ok, "api"],
     [delta("", "stop") + "data:", ok, "api"],
@@ -292,6 +394,7 @@ test("recognizes invalid token bodies even without HTTP 401", () => {
     ['{"error":"Invalid token"}'],
     ['\uFEFF\r\n\t\n{"error":{"message":"Invalid token"}}'],
     ['{"message":"Invalid ', 'token"}'],
+    ['{"message":"Invalid token","choices":[]}'],
     ['event: error\ndata: {"message":"Invalid token"}\n\n'],
     ["data: Invalid token\n\n"],
     ['{\n  "error": {"message":"Invalid ', 'token (request id: demo)"}\n}\n'],
