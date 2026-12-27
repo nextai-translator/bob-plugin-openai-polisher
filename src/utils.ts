@@ -13,11 +13,22 @@ function buildHeader(isAzureServiceProvider: boolean, apiKey: string): {
   };
 }
 
-function ensureHttpsAndNoTrailingSlash(url: string): string {
+function getEndpoint(apiUrl: string) {
+  const url = apiUrl || "https://api.openai.com";
   const hasProtocol = /^[a-z]+:\/\//i.test(url);
   const modifiedUrl = hasProtocol ? url : "https://" + url;
 
-  return modifiedUrl.endsWith("/") ? modifiedUrl.slice(0, -1) : modifiedUrl;
+  const baseUrl = modifiedUrl.endsWith("/") ? modifiedUrl.slice(0, -1) : modifiedUrl;
+  const host = /^https?:\/\/([a-z0-9.-]+)(?::\d+)?(?:[/?#]|$)/i.exec(baseUrl)?.[1].toLowerCase();
+  const isAzureServiceProvider = host === "openai.azure.com" || host?.endsWith(".openai.azure.com") === true;
+  return {
+    baseUrl,
+    isAzureServiceProvider,
+    apiPrefix: host === "gateway.ai.cloudflare.com" ? "" : "/v1",
+    troubleshootingLink: isAzureServiceProvider
+      ? "https://bobtranslate.com/service/translate/azureopenai.html"
+      : "https://bobtranslate.com/service/translate/openai.html",
+  };
 }
 
 function getApiKey(apiKeys: string): string {
@@ -42,6 +53,7 @@ function handleGeneralError(
   query.onCompletion({
     error: "response" in error ? httpError(error.response.statusCode) : {
       ...error,
+      ...(error.type === "secretKey" && { troubleshootingLink: getEndpoint($option.apiUrl).troubleshootingLink }),
       type: error.type || "unknown",
       message: error.message || "Unknown error",
     },
@@ -75,7 +87,7 @@ function replacePromptKeywords(
 
 export {
   buildHeader,
-  ensureHttpsAndNoTrailingSlash,
+  getEndpoint,
   getApiKey,
   handleGeneralError,
   handleValidateError,

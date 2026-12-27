@@ -12,7 +12,7 @@ import { streamText } from "./stream";
 import type { PolishingMode } from "./types";
 import {
   buildHeader,
-  ensureHttpsAndNoTrailingSlash,
+  getEndpoint,
   getApiKey,
   handleGeneralError,
   handleValidateError,
@@ -36,22 +36,21 @@ function requestError({ data, response, error }: HttpResponse): ServiceError | u
   return reason;
 }
 
-const pluginValidate: PluginValidate = (completion) => {
+const pluginValidate: PluginValidate = async (completion) => {
   const { apiKeys, apiUrl, deploymentName } = $option;
-  if (!apiKeys) return handleValidateError(completion, invalidToken);
+  const { baseUrl, isAzureServiceProvider, apiPrefix, troubleshootingLink } = getEndpoint(apiUrl);
+  if (!apiKeys) return handleValidateError(completion, { ...invalidToken, troubleshootingLink });
 
   const apiKey = getApiKey(apiKeys);
-  const baseUrl = ensureHttpsAndNoTrailingSlash(apiUrl || "https://api.openai.com");
-  let apiUrlPath = baseUrl.includes("gateway.ai.cloudflare.com") ? "/models" : "/v1/models";
+  let apiUrlPath = apiPrefix + "/models";
 
-  const isAzureServiceProvider = baseUrl.includes("openai.azure.com");
   if (isAzureServiceProvider) {
     if (!deploymentName) {
       handleValidateError(completion, {
         type: "secretKey",
         message: "配置错误 - 未填写 Deployment Name",
         addition: "请在插件配置中填写 Deployment Name",
-        troubleshootingLink: "https://bobtranslate.com/service/translate/azureopenai.html"
+        troubleshootingLink,
       });
       return;
     }
@@ -69,14 +68,12 @@ const pluginValidate: PluginValidate = (completion) => {
     }
     handleValidateError(completion, {
       ...(requestError(result) ?? { type: "api", message: "接口未返回结果" }),
-      troubleshootingLink: isAzureServiceProvider
-        ? "https://bobtranslate.com/service/translate/azureopenai.html"
-        : "https://bobtranslate.com/service/translate/openai.html",
+      troubleshootingLink,
     });
   };
 
   try {
-    $http.request({
+    await $http.request({
       method: isAzureServiceProvider ? "POST" : "GET",
       url: baseUrl + apiUrlPath,
       header: buildHeader(isAzureServiceProvider, apiKey),
@@ -204,23 +201,16 @@ const translate: TextTranslate = (query) => {
     });
   }
 
-  if (!apiKeys) {
-    return handleGeneralError(query, {
-      type: "secretKey",
-      message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
-      addition: "请在插件配置中填写 API Keys",
-    });
-  }
+  if (!apiKeys) return handleGeneralError(query, invalidToken);
 
   const modelValue = isCustomModelRequired ? customModel : model;
 
   const apiKey = getApiKey($option.apiKeys);
 
-  const baseUrl = ensureHttpsAndNoTrailingSlash(apiUrl || "https://api.openai.com");
-  let apiUrlPath = baseUrl.includes("gateway.ai.cloudflare.com") ? "/chat/completions" : "/v1/chat/completions";
+  const { baseUrl, isAzureServiceProvider, apiPrefix } = getEndpoint(apiUrl);
+  let apiUrlPath = apiPrefix + "/chat/completions";
   const apiVersionQuery = apiVersion ? `?api-version=${apiVersion}` : "?api-version=2023-03-15-preview";
 
-  const isAzureServiceProvider = baseUrl.includes("openai.azure.com");
   if (isAzureServiceProvider) {
     if (deploymentName) {
       apiUrlPath = `/openai/deployments/${deploymentName}/chat/completions${apiVersionQuery}`;
@@ -229,7 +219,6 @@ const translate: TextTranslate = (query) => {
         type: "secretKey",
         message: "配置错误 - 未填写 Deployment Name",
         addition: "请在插件配置中填写 Deployment Name",
-        troubleshootingLink: "https://bobtranslate.com/service/translate/azureopenai.html"
       });
     }
   }

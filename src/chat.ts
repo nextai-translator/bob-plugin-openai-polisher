@@ -5,7 +5,6 @@ export const invalidToken: ServiceError = {
   type: "secretKey",
   message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
   addition: "请在插件配置中填写正确的 API Keys",
-  troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html",
 };
 
 function isInvalidToken(message: unknown) {
