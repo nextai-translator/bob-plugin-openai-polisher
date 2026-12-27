@@ -28,6 +28,7 @@ function start(options = {}, response) {
     exports: {},
     $option: { apiKeys: "test", apiUrl: "https://api.example.test", model: "test", stream: "1", ...options },
     $http: {
+      request: async () => response,
       streamRequest(config) {
         request = config;
         return response;
@@ -443,4 +444,41 @@ test("stops before making a request when the model is missing", () => {
   assert.equal(request, undefined);
   assert.equal(completions.length, 1);
   assert.equal(completions[0].error.type, "param");
+});
+
+test("non-streaming replies distinguish complete edits from truncated text and provider errors", async () => {
+  const reply = async (data, response = ok) => {
+    const { completions } = start({ stream: "0" }, { ...response, data });
+    await new Promise(setImmediate);
+    assert.equal(completions.length, 1);
+    return completions[0];
+  };
+  const message = { content: '“First\nsecond”' };
+  const complete = await reply({ choices: [{ message, finish_reason: "stop" }] });
+  assert.deepEqual(Array.from(complete.result.toParagraphs), ["First", "second"]);
+  const cut = await reply({ choices: [{ message, finish_reason: "length" }] });
+  assert.match(cut.error.message, /length/);
+  const denied = await reply({ error: { message: "Access denied" } });
+  assert.equal(denied.error.message, "Access denied");
+  const limited = await reply({ error: "Too Many Requests" }, { response: { statusCode: 429 } });
+  assert.match(limited.error.message, /请求过于频繁/);
+});
+
+test("validation rejects an empty model list but accepts a token-limited Azure probe", () => {
+  function validate(options, data, statusCode = 200) {
+    const host = {
+      exports: {},
+      $option: { apiKeys: "test", apiUrl: "https://api.example.test", ...options },
+      $http: { request: ({ handler }) => handler({ response: { statusCode }, data }) },
+    };
+    plugin.runInNewContext(host);
+    const replies = [];
+    host.exports.pluginValidate(reply => replies.push(reply));
+    assert.equal(replies.length, 1);
+    return replies[0];
+  }
+  assert.equal(validate({}, { data: [] }).result, false);
+  assert.match(validate({}, "Not Found", 404).error.message, /Not Found/);
+  const azure = { apiUrl: "https://example.openai.azure.com", deploymentName: "example" };
+  assert.equal(validate(azure, { choices: [{ finish_reason: "length" }] }).result, true);
 });

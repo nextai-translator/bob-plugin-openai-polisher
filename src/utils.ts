@@ -28,31 +28,24 @@ function getApiKey(apiKeys: string): string {
   return apiKeySelection[Math.floor(Math.random() * apiKeySelection.length)];
 }
 
+export function httpError(statusCode: HttpResponse["response"]["statusCode"]): ServiceError {
+  return {
+    type: statusCode < 500 ? "param" : "api",
+    message: `接口响应错误 - ${HTTP_ERROR_CODES[statusCode] ?? statusCode}`,
+  };
+}
+
 function handleGeneralError(
   query: TextTranslateQuery,
   error: ServiceError | HttpResponse
 ) {
-  if ("response" in error) {
-    // Handle HTTP response error
-    const { statusCode } = error.response;
-    const reason = statusCode >= 400 && statusCode < 500 ? "param" : "api";
-    query.onCompletion({
-      error: {
-        type: reason,
-        message: `接口响应错误 - ${HTTP_ERROR_CODES[statusCode]}`,
-        addition: `${JSON.stringify(error)}`,
-      },
-    });
-  } else {
-    // Handle general error
-    query.onCompletion({
-      error: {
-        ...error,
-        type: error.type || "unknown",
-        message: error.message || "Unknown error",
-      },
-    });
-  }
+  query.onCompletion({
+    error: "response" in error ? httpError(error.response.statusCode) : {
+      ...error,
+      type: error.type || "unknown",
+      message: error.message || "Unknown error",
+    },
+  });
 }
 
 function handleValidateError(

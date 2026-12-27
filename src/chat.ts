@@ -17,14 +17,14 @@ type Json = Record<string, unknown>;
 export const isRecord = (value: unknown): value is Json =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const asRecord = (value: unknown): Json =>
+export const asRecord = (value: unknown): Json =>
   isRecord(value) ? value : {};
 
 const asString = (value: unknown): string =>
   typeof value === "string" ? value : "";
 
-const finishReason = ({ choices }: Json) =>
-  Array.isArray(choices) ? asRecord(choices[0]).finish_reason : undefined;
+const firstChoice = ({ choices }: Json) =>
+  asRecord(Array.isArray(choices) ? choices[0] : undefined);
 
 const isOpenAiAuthError = (error: Json): boolean =>
   asString(error.code).includes("api_key") ||
@@ -74,7 +74,7 @@ const UNFINISHED_REASONS = [
 const findChatError = (value: unknown, namedError = false): ServiceError | undefined => {
   if (isInvalidToken(value)) return invalidToken;
   const data = asRecord(value);
-  const reason = asString(finishReason(data));
+  const reason = asString(firstChoice(data).finish_reason);
   return (
     findOpenAiError(data, namedError) ??
     (UNFINISHED_REASONS.includes(reason)
@@ -85,6 +85,7 @@ const findChatError = (value: unknown, namedError = false): ServiceError | undef
 
 export const chatCompletions = {
   findError: findChatError,
+  readText: (data: Json) => asString(asRecord(firstChoice(data).message).content),
   readStreamText: ({ choices }: Json): string => {
     if (!Array.isArray(choices)) throw new Error("Invalid API stream event");
     if (!choices.length) return "";
@@ -99,7 +100,7 @@ export const chatCompletions = {
   // Empty reasons occur on intermediate packets. Only [DONE] stops the transport.
   isStreamEnd: (event: Json | "[DONE]"): boolean => {
     if (event === "[DONE]") return true;
-    const reason = finishReason(event);
+    const reason = firstChoice(event).finish_reason;
     if (reason != null && (typeof reason !== "string" || reason !== reason.trim())) {
       throw new Error("Invalid API stream finish reason");
     }

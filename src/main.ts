@@ -1,45 +1,50 @@
 import type {
   HttpResponse,
   PluginValidate,
+  ServiceError,
   TextTranslate,
   TextTranslateQuery
 } from "@bob-translate/types";
+import { asRecord, chatCompletions, invalidToken } from "./chat";
 import { DEFAULT_PROMPT, languageMapping } from "./const";
 import { langMap, supportLanguageList } from "./lang";
 import { streamText } from "./stream";
-import type {
-  ChatCompletion,
-  ModelList,
-  PolishingMode,
-} from "./types";
+import type { PolishingMode } from "./types";
 import {
   buildHeader,
   ensureHttpsAndNoTrailingSlash,
   getApiKey,
   handleGeneralError,
   handleValidateError,
+  httpError,
   replacePromptKeywords
 } from "./utils";
 
 const pluginTimeoutInterval = () => 60;
 
+function requestError({ data, response, error }: HttpResponse): ServiceError | undefined {
+  const status = response?.statusCode;
+  const reason = chatCompletions.findError(data);
+  if (status === 401 || reason === invalidToken) return invalidToken;
+  if (status >= 400) return httpError(status);
+  if (error) {
+    return {
+      type: "network",
+      message: "message" in error ? error.message : error.localizedDescription,
+    };
+  }
+  return reason;
+}
+
 const pluginValidate: PluginValidate = (completion) => {
   const { apiKeys, apiUrl, deploymentName } = $option;
-  if (!apiKeys) {
-    handleValidateError(completion, {
-      type: "secretKey",
-      message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
-      addition: "请在插件配置中填写正确的 API Keys",
-      troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html"
-    });
-    return;
-  }
+  if (!apiKeys) return handleValidateError(completion, invalidToken);
 
   const apiKey = getApiKey(apiKeys);
   const baseUrl = ensureHttpsAndNoTrailingSlash(apiUrl || "https://api.openai.com");
   let apiUrlPath = baseUrl.includes("gateway.ai.cloudflare.com") ? "/models" : "/v1/models";
 
-  const isAzureServiceProvider = apiUrl.includes("openai.azure.com");
+  const isAzureServiceProvider = baseUrl.includes("openai.azure.com");
   if (isAzureServiceProvider) {
     if (!deploymentName) {
       handleValidateError(completion, {
@@ -53,75 +58,42 @@ const pluginValidate: PluginValidate = (completion) => {
     apiUrlPath = `/openai/deployments/${deploymentName}/chat/completions?api-version=2023-05-15`;
   }
 
-  const header = buildHeader(isAzureServiceProvider, apiKey);
-  (async () => {
-    if (isAzureServiceProvider) {
-      $http.request({
-        method: "POST",
-        url: baseUrl + apiUrlPath,
-        header: header,
-        body: {
-          "messages": [{
-            "content": "You are a helpful assistant.",
-            "role": "system",
-          }, {
-            "content": "Test connection.",
-            "role": "user",
-          }],
-          max_tokens: 5
-        },
-        handler: function (resp) {
-          const data = resp.data as {
-            error: string;
-          }
-          if (data.error) {
-            const { statusCode } = resp.response;
-            const reason = (statusCode >= 400 && statusCode < 500) ? "param" : "api";
-            handleValidateError(completion, {
-              type: reason,
-              message: data.error,
-              troubleshootingLink: "https://bobtranslate.com/service/translate/azureopenai.html"
-            });
-            return;
-          }
-          if ((resp.data as ChatCompletion).choices.length > 0) {
-            completion({
-              result: true,
-            })
-          }
-        }
-      });
-    } else {
-      $http.request({
-        method: "GET",
-        url: baseUrl + apiUrlPath,
-        header: header,
-        handler: function (resp) {
-          const data = resp.data as {
-            error: string;
-          }
-          if (data.error) {
-            const { statusCode } = resp.response;
-            const reason = (statusCode >= 400 && statusCode < 500) ? "param" : "api";
-            handleValidateError(completion, {
-              type: reason,
-              message: data.error,
-              troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html"
-            });
-            return;
-          }
-          const modelList = resp.data as ModelList;
-          if (modelList.data?.length > 0) {
-            completion({
-              result: true,
-            })
-          }
-        }
-      });
+  const handler = (result: HttpResponse) => {
+    const { data, error, response } = result;
+    const status = response?.statusCode;
+    const body = asRecord(data);
+    const list = isAzureServiceProvider ? body.choices : body.data;
+    // Azure's five-token probe can stop at the limit and still prove connectivity.
+    if (!error && status < 400 && Array.isArray(list) && list.length && !body.error) {
+      return completion({ result: true });
     }
-  })().catch((error) => {
-    handleValidateError(completion, error);
-  });
+    handleValidateError(completion, {
+      ...(requestError(result) ?? { type: "api", message: "接口未返回结果" }),
+      troubleshootingLink: isAzureServiceProvider
+        ? "https://bobtranslate.com/service/translate/azureopenai.html"
+        : "https://bobtranslate.com/service/translate/openai.html",
+    });
+  };
+
+  try {
+    $http.request({
+      method: isAzureServiceProvider ? "POST" : "GET",
+      url: baseUrl + apiUrlPath,
+      header: buildHeader(isAzureServiceProvider, apiKey),
+      ...(isAzureServiceProvider && {
+        body: {
+          messages: [
+            { role: "system", content: "You are a helpful assistant." },
+            { role: "user", content: "Test connection." },
+          ],
+          max_tokens: 5,
+        },
+      }),
+      handler,
+    });
+  } catch (error) {
+    handleValidateError(completion, { type: "network", message: String(error) });
+  }
 }
 
 function supportLanguages() {
@@ -164,18 +136,13 @@ const buildRequestBody = (
     ? `${replacePromptKeywords(customUserPrompt, query)}:\n\n"${query.text}"`
     : query.text;
 
-  const standardBody = {
-    model: model,
+  return {
+    model,
     temperature: 0.2,
     max_tokens: 1000,
     top_p: 1,
     frequency_penalty: 1,
     presence_penalty: 1,
-  };
-
-  return {
-    ...standardBody,
-    model: model,
     messages: [
       {
         role: "system",
@@ -190,32 +157,21 @@ const buildRequestBody = (
 }
 
 const handleGeneralResponse = (query: TextTranslateQuery, result: HttpResponse) => {
-  const { choices } = result.data as ChatCompletion;
+  const error = requestError(result);
+  if (error) return handleGeneralError(query, error);
 
-  if (!choices || choices.length === 0) {
-    handleGeneralError(query, {
-      type: "api",
-      message: "接口未返回结果",
-      addition: JSON.stringify(result),
-    });
-    return;
-  }
-
-  let targetText = choices[0].message.content?.trim();
-
-  // 使用正则表达式删除字符串开头和结尾的特殊字符
-  targetText = targetText?.replace(/^(『|「|"|“)|(』|」|"|”)$/g, "");
-
-  // 判断并删除字符串末尾的 `" =>`
-  if (targetText?.endsWith('" =>')) {
-    targetText = targetText.slice(0, -4);
+  let targetText = chatCompletions.readText(asRecord(result.data)).trim()
+    .replace(/^(『|「|"|“)|(』|」|"|”)$/g, "");
+  if (targetText.endsWith('" =>')) targetText = targetText.slice(0, -4);
+  if (!targetText.trim()) {
+    return handleGeneralError(query, { type: "api", message: "接口未返回结果" });
   }
 
   query.onCompletion({
     result: {
       from: query.detectFrom,
       to: query.detectTo,
-      toParagraphs: targetText!.split("\n"),
+      toParagraphs: targetText.split("\n"),
     },
   });
 }
@@ -300,11 +256,7 @@ const translate: TextTranslate = (query) => {
       body,
     });
 
-    if (result.error) {
-      handleGeneralError(query, result);
-    } else {
-      handleGeneralResponse(query, result);
-    }
+    handleGeneralResponse(query, result);
   })().catch((error) => {
     handleGeneralError(query, error);
   });
