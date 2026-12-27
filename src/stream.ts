@@ -52,6 +52,8 @@ export async function streamText(
 
   const handleEvent = (data: string, namedError: boolean) => {
     if (streamError || done) return;
+    // An empty event dispatched only by finish() can be a truncated data field.
+    if (!data && !namedError && !closed) return;
     body = undefined;
     if (data.length > MAX_BODY_LENGTH) return failParsing("Stream event too large");
     if (data === "[DONE]" && !namedError) {

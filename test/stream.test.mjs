@@ -79,6 +79,16 @@ test("joins data lines across split CRLFs and flushes the last event at EOF", ()
   assert.equal(completions[0].result.toParagraphs[0], "好🙂!");
 });
 
+test("skips complete empty events before and after a finish reason", () => {
+  const { request, send, updates, completions } = start();
+  send("data:\n\n" + delta("First", "stop") + "data: \r");
+  send("\n\r\n" + delta(" second") + "data:\r\r");
+  request.handler(ok);
+  assert.deepEqual(updates, ["First", "First second"]);
+  assert.equal(completions.length, 1);
+  assert.equal(completions[0].result.toParagraphs[0], "First second");
+});
+
 test("matches literal data fields and strips only one stream-initial BOM", () => {
   const { request, send, completions } = start();
   send("\uFEFF\uFEFF" + done + delta("A"));
@@ -303,6 +313,7 @@ test("keeps partial text and reports one error even if more callbacks arrive", (
     [delta(123, "stop") + done, ok, "api"],
     ['data: {"error":{"message":"blocked"}}\n\n' + done, ok, "api"],
     ["data: {broken}\n\n" + done, ok, "api"],
+    [delta("", "stop") + "event: error\ndata:\n\n" + done, ok, "api"],
     [delta("", "stop") + "data:", ok, "api"],
     [Buffer.concat([Buffer.from(delta("", "stop")), Buffer.from([0xe4])]), ok, "api"],
     [done, { response: { statusCode: 429 } }, "param"],
