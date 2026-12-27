@@ -1,6 +1,13 @@
 import type { Http, HttpResponse, ServiceError, TextTranslateQuery } from "@bob-translate/types";
 import { handleGeneralError } from "./utils";
 
+const invalidToken: ServiceError = {
+  type: "secretKey",
+  message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
+  addition: "请在插件配置中填写正确的 API Keys",
+  troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html",
+};
+
 export async function streamTranslation(
   query: TextTranslateQuery,
   request: Parameters<Http["streamRequest"]>[0]
@@ -10,6 +17,7 @@ export async function streamTranslation(
   let text = "";
   let ended = false;
   let completed = false;
+  let streamError: ServiceError | undefined;
 
   const result = () => ({
     result: { from: query.detectFrom, to: query.detectTo, toParagraphs: [text] },
@@ -21,25 +29,15 @@ export async function streamTranslation(
     handleGeneralError(query, error);
   }
 
-  function invalidToken() {
-    fail({
-      type: "secretKey",
-      message: "配置错误 - 请确保您在插件配置中填入了正确的 API Keys",
-      addition: "请在插件配置中填写正确的 API Keys",
-      troubleshootingLink: "https://bobtranslate.com/service/translate/openai.html",
-    });
-  }
-
-  function readLine(line: string) {
+  function readLine(line: string): ServiceError | undefined {
     line = line.trim();
     if (!line.startsWith("data:")) {
-      if (line.includes("Invalid token")) invalidToken();
-      return;
+      return line.includes("Invalid token") ? invalidToken : undefined;
     }
 
     const data = line.slice(5).trim();
     if (!data) return;
-    if (data === "Invalid token") return invalidToken();
+    if (data === "Invalid token") return invalidToken;
     if (data === "[DONE]") {
       ended = true;
       return;
@@ -49,21 +47,20 @@ export async function streamTranslation(
     try {
       event = JSON.parse(data);
     } catch {
-      return fail({ type: "api", message: "Invalid JSON in the API stream" });
+      return { type: "api", message: "Invalid JSON in the API stream" };
     }
 
     if (event?.error || !Array.isArray(event?.choices)) {
       const message = event?.error?.message;
       if (typeof message !== "string") {
-        return fail({ type: "api", message: "Invalid API stream event" });
+        return { type: "api", message: "Invalid API stream event" };
       }
-      if (message.includes("Invalid token")) return invalidToken();
-      return fail({ type: "api", message });
+      return message.includes("Invalid token") ? invalidToken : { type: "api", message };
     }
     const choice = event.choices[0];
     const content = choice?.delta?.content;
     if (content != null && typeof content !== "string") {
-      return fail({ type: "api", message: "Invalid API stream content" });
+      return { type: "api", message: "Invalid API stream content" };
     }
     if (content && !ended) {
       text += content;
@@ -74,15 +71,16 @@ export async function streamTranslation(
     if (reason === "stop") {
       ended = true;
     } else if (reason) {
-      fail({ type: "api", message: `Incomplete API response: ${reason}` });
+      return { type: "api", message: `Incomplete API response: ${reason}` };
     }
   }
 
   function finish(response: HttpResponse) {
     if (completed) return;
-    if (buffer) readLine(buffer);
-    if (completed) return;
+    if (!streamError && buffer) streamError = readLine(buffer);
+    if (streamError?.type === "secretKey") return fail(streamError);
     if (response.response?.statusCode >= 400) return fail(response);
+    if (streamError) return fail(streamError);
     if (response.error) {
       const error = response.error;
       const message = "message" in error ? error.message : error.localizedDescription;
@@ -101,7 +99,7 @@ export async function streamTranslation(
     const response = await $http.streamRequest({
       ...request,
       streamHandler({ text: chunk, rawData }) {
-        if (completed) return;
+        if (completed || streamError) return;
         // Bob omits text for a split UTF-8 character. At most three bytes can be incomplete.
         if (chunk == null || pending.length) {
           const bytes = pending.concat(rawData.toByteArray());
@@ -113,7 +111,8 @@ export async function streamTranslation(
           }
           pending = bytes.slice(end);
           if (pending.length > 3) {
-            return fail({ type: "api", message: "Invalid UTF-8 in the API stream" });
+            streamError = { type: "api", message: "Invalid UTF-8 in the API stream" };
+            return;
           }
         }
 
@@ -121,14 +120,14 @@ export async function streamTranslation(
         const lines = (buffer + chunk).split(/\r\n|\r|\n/);
         buffer = lines.pop()!;
         for (const line of lines) {
-          readLine(line);
-          if (completed) return;
+          streamError = readLine(line);
+          if (streamError) return;
         }
       },
       handler: finish,
     });
     if (response?.response || response?.error) finish(response);
   } catch (error) {
-    fail({ type: "network", message: error instanceof Error ? error.message : "API request failed" });
+    fail(streamError ?? { type: "network", message: error instanceof Error ? error.message : "API request failed" });
   }
 }

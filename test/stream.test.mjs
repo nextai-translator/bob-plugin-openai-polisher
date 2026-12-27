@@ -145,6 +145,17 @@ test("recognizes authentication errors without completing again on HTTP 401", ()
   }
 });
 
+test("preserves HTTP rate limit errors with a complete or buffered SSE error", () => {
+  for (const ending of ["\n\n", ""]) {
+    const { request, send, completions } = start();
+    send('data: {"error":{"message":"busy"}}' + ending);
+    request.handler({ response: { statusCode: 429 } });
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0].error.type, "param");
+    assert.match(completions[0].error.message, /请求过于频繁/);
+  }
+});
+
 test("stops before making a request when the model is missing", () => {
   const { request, completions } = start({ model: "custom", customModel: "" });
   assert.equal(request, undefined);
