@@ -35,6 +35,7 @@ function start(options = {}, response) {
     exports: {},
     $option: { apiKeys: "test", apiUrl: "https://api.example.test", model: "test", stream: "1", ...options },
     $http: {
+      request: async () => response,
       streamRequest(config) {
         request = config;
         return response;
@@ -279,6 +280,7 @@ test("accepts Azure annotations and a final stop without [DONE]", () => {
     deploymentName: "demo",
   });
   assert.equal(request.cancelSignal, cancelSignal);
+  assert.equal(request.header["api-key"], "test");
   send(': ping\r\ndata:{"choices":[],"prompt_filter_results":[]}\r');
   send("\n\r\n" + delta("Keep ").replaceAll("\n", "\r\n") + delta("Invalid token", "stop").trimEnd());
   request.handler(ok);
@@ -301,6 +303,7 @@ test("stops appending text at [DONE] but waits for the HTTP result", () => {
   const { request, send, updates, completions } = start({
     apiUrl: "https://gateway.ai.cloudflare.com/v1/example/demo/openai",
   });
+  assert.equal(request.url, "https://gateway.ai.cloudflare.com/v1/example/demo/openai/chat/completions");
   send("data:\r\n" + delta("First").replace("data: ", "data:") + done + delta("late"));
   assert.deepEqual(updates, ["First"]);
   assert.equal(completions.length, 0);
@@ -450,4 +453,49 @@ test("stops before making a request when the model is missing", () => {
   assert.equal(request, undefined);
   assert.equal(completions.length, 1);
   assert.equal(completions[0].error.type, "param");
+});
+
+test("non-streaming replies distinguish complete edits from truncated text and provider errors", async () => {
+  const reply = async (data, response = ok) => {
+    const { completions } = start({ stream: "0" }, { ...response, data });
+    await new Promise(setImmediate);
+    assert.equal(completions.length, 1);
+    return completions[0];
+  };
+  const message = { content: '“First\nsecond”' };
+  const complete = await reply({ choices: [{ message, finish_reason: "stop" }] });
+  assert.deepEqual(Array.from(complete.result.toParagraphs), ["First", "second"]);
+  const cut = await reply({ choices: [{ message, finish_reason: "length" }] });
+  assert.match(cut.error.message, /length/);
+  const denied = await reply({ error: { message: "Access denied" } });
+  assert.equal(denied.error.message, "Access denied");
+  const limited = await reply({ error: "Too Many Requests" }, { response: { statusCode: 429 } });
+  assert.match(limited.error.message, /请求过于频繁/);
+});
+
+test("validation rejects an empty model list but accepts a token-limited Azure probe", () => {
+  function validate(options, data, statusCode = 200) {
+    const host = {
+      exports: {},
+      $option: { apiKeys: "test", apiUrl: "https://api.example.test", ...options },
+      $http: { request: ({ handler }) => handler({ response: { statusCode }, data }) },
+    };
+    plugin.runInNewContext(host);
+    const replies = [];
+    host.exports.pluginValidate(reply => replies.push(reply));
+    assert.equal(replies.length, 1);
+    return replies[0];
+  }
+  assert.equal(validate({}, { data: [] }).result, false);
+  assert.match(validate({}, "Not Found", 404).error.message, /Not Found/);
+  const azure = { apiUrl: "https://example.openai.azure.com", deploymentName: "example" };
+  assert.match(validate({ ...azure, apiKeys: "" }).error.troubleshootingLink, /azureopenai/);
+  assert.equal(validate(azure, { choices: [{ finish_reason: "length" }] }).result, true);
+});
+
+test("uses the proxy host to select the request path and authentication", () => {
+  const apiUrl = "https://proxy.example.test/example.openai.azure.com";
+  const { request } = start({ apiUrl });
+  assert.equal(request.url, apiUrl + "/v1/chat/completions");
+  assert.equal(request.header.Authorization, "Bearer test");
 });
