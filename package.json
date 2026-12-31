@@ -10,25 +10,23 @@
     "openai",
     "polisher"
   ],
-  "homepage": "https://github.com/openai-translator/bob-plugin-openai-polisher",
+  "homepage": "https://github.com/nextai-translator/bob-plugin-openai-polisher",
   "scripts": {
-    "test": "pnpm run build && node --test",
-    "build": "rollup --config rollup.config.ts --configPlugin typescript"
+    "build": "bun scripts/build.mts",
+    "lint": "biome lint . && bun run typecheck",
+    "test": "bun run build && bun test",
+    "typecheck": "tsc && tsc -p src"
   },
   "dependencies": {
-    "eventsource-parser": "4.1.2"
+    "eventsource-parser": "4.1.5"
   },
   "devDependencies": {
-    "@bob-translate/types": "1.0.2",
-    "@rollup/plugin-terser": "0.4.4",
-    "@rollup/plugin-typescript": "11.1.6",
-    "rollup": "4.20.0",
-    "rollup-plugin-copy": "3.5.0",
-    "tslib": "2.6.3",
-    "typescript": "5.5.4"
+    "@biomejs/biome": "2.6.12",
+    "@bob-translate/types": "1.2.0",
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
   },
   "engines": {
-    "node": ">=20"
-  },
-  "packageManager": "pnpm@9.6.0+sha512.38dc6fba8dba35b39340b9700112c2fe1e12f10b17134715a4aa98ccf7bb035e76fd981cf0bb384dfa98f8d6af5481c2bef2f4266a24bfa20c34eb7147ce0b5e"
+    "bun": "1.5.0"
+  }
 }

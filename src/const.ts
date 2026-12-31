@@ -1,5 +1,5 @@
-import { Language } from "./lang";
-import { LanguagePrompt } from "./types";
+import type { Language } from "./lang";
+import type { LanguagePrompt } from "./types";
 
 export const HTTP_ERROR_CODES = {
   400: "Bad Request",

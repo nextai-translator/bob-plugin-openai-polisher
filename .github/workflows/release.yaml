@@ -19,7 +19,7 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -29,38 +29,36 @@ jobs:
           git config --global user.email 'github-actions[bot]@users.noreply.github.com'
 
       - name: Determine tag version
-        id: determine_version
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          VERSION="${{ github.event.inputs.version }}"
           if [[ $VERSION != v* ]]; then
             VERSION="v$VERSION"
           fi
           VERSION_NUMBER="${VERSION#v}"
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-          echo "VERSION_NUMBER=$VERSION_NUMBER" >> $GITHUB_ENV
+          {
+            echo "VERSION=$VERSION"
+            echo "VERSION_NUMBER=$VERSION_NUMBER"
+          } >> "$GITHUB_ENV"
 
       - name: Update info.json
         run: |
           OLD_VERSION=$(grep '"version":' public/info.json | awk -F\" '{print $4}')
-          sed -i "s/$OLD_VERSION/${{ env.VERSION_NUMBER }}/" public/info.json
+          sed -i "s/$OLD_VERSION/$VERSION_NUMBER/" public/info.json
 
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          node-version-file: .node-version
-          cache: pnpm
+          bun-version-file: package.json
 
-      - run: pnpm install
-      - run: pnpm run build
+      - run: bun ci --ignore-scripts
+      - run: bun run test
 
       - name: Package plugin
         run: |
-          zip -j -r dist/openai-polisher-${{ env.VERSION_NUMBER }}.bobplugin ./dist/*
-          echo "Packaged file: dist/openai-polisher-${{ env.VERSION_NUMBER }}.bobplugin"
+          zip -j "dist/openai-polisher-$VERSION_NUMBER.bobplugin" dist/main.js dist/info.json dist/icon.png
 
       - name: Update appcast.json
         env:
-          VERSION_NUMBER: ${{ env.VERSION_NUMBER }}
           MESSAGE: ${{ github.event.inputs.message }}
         run: |
           python3 scripts/update_appcast.py "$VERSION_NUMBER" "$MESSAGE"
@@ -71,19 +69,18 @@ jobs:
 
       - name: Create tag
         env:
-          VERSION: ${{ env.VERSION }}
           MESSAGE: ${{ github.event.inputs.message }}
         run: |
           git tag -a "$VERSION" -m "$MESSAGE"
 
       - name: Push changes
-        uses: ad-m/github-push-action@master
+        uses: ad-m/github-push-action@7fba72704ad2db819788db8f2d9e7d1dfbebe089 # master
         with:
           github_token: ${{ github.token }}
           tags: true
 
       - name: Upload binaries to release
-        uses: svenstaro/upload-release-action@v2
+        uses: svenstaro/upload-release-action@29e53e917877a24fad85510ded594ab3c9ca12de # v2
         with:
           release_name: ${{ env.VERSION }}
           repo_token: ${{ secrets.GITHUB_TOKEN }}
