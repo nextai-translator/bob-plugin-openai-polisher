@@ -1,4 +1,4 @@
-import { HttpResponse, ServiceError, TextTranslateQuery, ValidationCompletion } from "@bob-translate/types";
+import type { HttpResponse, ServiceError, TextTranslateQuery, ValidationCompletion } from "@bob-translate/types";
 import { HTTP_ERROR_CODES } from "./const";
 
 function buildHeader(isAzureServiceProvider: boolean, apiKey: string): {

@@ -5,7 +5,6 @@ export const supportLanguageList = [
   ["en", "en"],
   ["yue", "粤语"],
   ["wyw", "古文"],
-  ["en", "en"],
   ["ja", "ja"],
   ["ko", "ko"],
   ["fr", "fr"],

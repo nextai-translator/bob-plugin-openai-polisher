@@ -51,6 +51,7 @@ const findOpenAiError = (data: Json, namedError: boolean): ServiceError | undefi
     if (isInvalidToken(message)) return invalidToken;
     return createOpenAiError({ ...error, message });
   }
+  return undefined;
 };
 
 // A compatible service can use its own success reason. Exclude known

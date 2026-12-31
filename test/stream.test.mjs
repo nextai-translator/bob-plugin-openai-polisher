@@ -9,6 +9,13 @@ const done = "data: [DONE]\n\n";
 const delta = (content, finish_reason = null) =>
   "data: " + JSON.stringify({ choices: [{ delta: { content }, finish_reason }] }) + "\n\n";
 
+test("lists each supported language once", () => {
+  const host = { exports: {} };
+  plugin.runInNewContext(host);
+  const languages = host.exports.supportLanguages();
+  assert.equal(new Set(languages).size, languages.length);
+});
+
 function data(bytes) {
   return {
     toByteArray: () => Array.from(bytes),
